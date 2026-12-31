@@ -60,11 +60,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1798716570,
-        "narHash": "sha256-GGTklkYV3FCckZU0viXBg91kuNtlMmHTJCV1keJV1Do=",
+        "lastModified": 1798731654,
+        "narHash": "sha256-bdpZbsEtuNtE8Za0FSN7MOl4ogAjBedBsP23qmeRbAM=",
         "owner": "yadokani389",
         "repo": "mosswood-assets",
-        "rev": "bc783dc08a398c6179e45b4f90b0a4a24a61fb9c",
+        "rev": "77c40f7149a9b106966a92b2406c93d1093af981",
         "type": "github"
       },
       "original": {

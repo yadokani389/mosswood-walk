@@ -13,7 +13,7 @@ Open http://localhost:18743/ or choose another local port with `nix run .#web --
 
 Restart `nix run .#web` after changes to serve the new build. The local server disables caching, so an ordinary reload picks up updates. A page cached by the old server may need one hard reload (Ctrl+Shift+R).
 
-WASD / mouse: move and look; Space: jump; F4: spectator; Esc: unlock.
+WASD / mouse: move and look; Space: jump; F4: spectator; B: background; Esc: unlock.
 
 ## Build
 

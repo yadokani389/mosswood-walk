@@ -15,7 +15,7 @@ use bevy::{
 use bevy_rapier3d::prelude::*;
 use std::collections::HashMap;
 
-const SPAWN: Vec3 = Vec3::new(4., 1.47, 15.7);
+const SPAWN: Vec3 = Vec3::new(-5.28, 1.34, 6.1);
 
 #[derive(Resource)]
 struct Walk {
@@ -32,8 +32,8 @@ impl Default for Walk {
     fn default() -> Self {
         Self {
             velocity: Vec3::ZERO,
-            yaw: -0.27,
-            pitch: -0.09,
+            yaw: -0.365,
+            pitch: 0.164,
             active: false,
             flight: None,
             speed: 6.,
@@ -84,17 +84,29 @@ fn main() {
     };
     app.add_plugins(plugins)
         .add_plugins(MaterialPlugin::<River>::default())
+        .add_plugins(MaterialPlugin::<sky::Cloud>::default())
         .add_plugins(MaterialPlugin::<MossySurface>::default())
+        .init_resource::<Background>()
         .add_systems(Update, (shade_river, shade_moss))
+        .add_systems(
+            Update,
+            (
+                sky::cycle,
+                sky::apply.run_if(resource_changed::<Background>),
+                sky::tag,
+                sky::local_clouds.run_if(resource_changed::<Background>),
+            )
+                .chain()
+                .before(overlay),
+        )
         .add_plugins(forest)
-        .add_systems(Startup, view)
+        .add_systems(Startup, (view, sky::register))
         .add_systems(
             PostUpdate,
             forest_shadows
                 .after(SimulationLightSystems::UpdateDirectionalLightCascades)
                 .before(SimulationLightSystems::UpdateLightFrusta),
         )
-        .add_systems(Update, forest_rim.before(shade_moss))
         .add_systems(Update, (pointer, controls, walk, overlay).chain())
         .add_systems(
             PostUpdate,
@@ -104,6 +116,15 @@ fn main() {
         );
     #[cfg(not(target_arch = "wasm32"))]
     if smoke {
+        match std::env::var("MOSS_BACKGROUND").as_deref() {
+            Ok("space") => {
+                app.insert_resource(Background::Space);
+            }
+            Ok("clouds") => {
+                app.insert_resource(Background::Clouds);
+            }
+            _ => {}
+        }
         app.add_systems(
             PostUpdate,
             smoke::capture
@@ -114,15 +135,17 @@ fn main() {
     app.run();
 }
 
+mod sky;
 #[cfg(not(target_arch = "wasm32"))]
 mod smoke;
+use sky::Background;
 #[cfg(test)]
 mod tests;
 
 #[derive(Asset, AsBindGroup, Reflect, Clone)]
 struct Current {
     #[uniform(100)]
-    speed: f32,
+    reflection: Vec4,
 }
 
 const RIVER_SHADER: Handle<Shader> =
@@ -140,6 +163,7 @@ fn shade_river(
     mut commands: Commands,
     parts: Query<(Entity, &GltfMeshName, &MeshMaterial3d<StandardMaterial>), Added<GltfMeshName>>,
     materials: Res<Assets<StandardMaterial>>,
+    background: Res<Background>,
     mut rivers: ResMut<Assets<River>>,
 ) {
     for (entity, name, handle) in &parts {
@@ -151,7 +175,9 @@ fn shade_river(
             base.thickness = 0.16;
             let river = rivers.add(River {
                 base,
-                extension: Current { speed: 0.17 },
+                extension: Current {
+                    reflection: background.reflection(),
+                },
             });
             commands
                 .entity(entity)
@@ -372,7 +398,7 @@ fn animate_whitewater(
         let spread = (seed * 0.414214).fract();
         let airborne = center.z < -4. && src[4][1] - src[5][1] > (src[0][0] - src[2][0]) * 0.75;
         let lifetime = if airborne {
-            0.42 + 0.4 * spread
+            0.31 + 0.34 * spread
         } else {
             0.88 + 0.55 * spread
         };
@@ -380,12 +406,12 @@ fn animate_whitewater(
         let fade = (t * 9.).min(1.).min((1. - t) * 5.);
         let (offset, scale) = if airborne {
             let pool = if center.y > 3.6 {
-                3.79
+                4.78
             } else if center.y > 2. {
-                2.38
+                2.63
             } else {
-                0.04
-            };
+                -0.05
+            } - center.z * 0.004;
             let y = pool + 4.905 * lifetime * lifetime * t * (1. - t);
             let drift = Vec3::new(phase - 0.5, 0., 0.45 + spread * 0.4) * (t - 0.25);
             (
@@ -466,6 +492,7 @@ fn prepare(
             "Low table",
             "Stool",
             "pine_roots",
+            "dead_tree_trunk",
         ]
         .iter()
         .any(|s| name.starts_with(s))
@@ -566,6 +593,8 @@ fn walk(
     controller.translation = Some(delta);
 }
 
+const SUN_DIRECTION: Vec3 = Vec3::new(0.78, -1.33, -1.12);
+
 fn spray_density() -> Image {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     let mut density = Vec::with_capacity(32 * 32 * 32);
@@ -593,104 +622,6 @@ fn spray_density() -> Image {
     )
 }
 
-fn forest_rim(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    parts: Query<(&GltfMeshName, &Mesh3d, &MeshMaterial3d<StandardMaterial>), Added<GltfMeshName>>,
-) {
-    if parts.is_empty() {
-        return;
-    }
-    let trees = ["Hinoki", "Sugi"].map(|species| {
-        ["bole", "sprays"].map(|part| {
-            let key = format!("{species} • {part}");
-            let (_, mesh, material) = parts.iter().find(|(name, ..)| name.0 == key).unwrap();
-            (mesh.clone(), material.clone())
-        })
-    });
-    use bevy::{
-        asset::RenderAssetUsages, mesh::Indices, render::render_resource::PrimitiveTopology,
-    };
-    use std::f32::consts::TAU;
-
-    let mut seed = 731_u32;
-    let mut random = || {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        seed as f32 / u32::MAX as f32
-    };
-    let mut vertices = Vec::new();
-    let mut colors = Vec::new();
-    let mut triangles = Vec::new();
-    let mut add = |p: Vec3, value: f32| {
-        let index = vertices.len() as u32;
-        vertices.push(p.to_array());
-        colors.push([0.055 * value, 0.13 * value, 0.079 * value, 1.0]);
-        index
-    };
-    for (layer, (radius, count)) in [(29., 38), (41., 52), (57., 0)].into_iter().enumerate() {
-        let phase = layer as f32 * 2.1;
-        let mut previous = None;
-        let mut first = (0, 0);
-        for i in 0..=512 {
-            let a = TAU * i as f32 / 512.;
-            let outward = Vec3::new(a.cos(), 0., a.sin());
-            let height = 4.
-                + 4.8 * layer as f32
-                + 2.6 * (a * 5. + phase).sin()
-                + 1.6 * (a * 11. - phase).cos()
-                + 0.72 * (a * 27.).sin()
-                + random();
-            let crest = outward * (radius + 1.4 * (a * 6. + phase).cos()) + Vec3::Y * height;
-            let edge = if i == 512 {
-                first
-            } else {
-                (
-                    add(outward * (radius - 6.) - Vec3::Y * 4., 0.09),
-                    add(crest, 0.38 + random() * 0.44),
-                )
-            };
-            if let Some((lo, hi)) = previous {
-                triangles.extend([lo, edge.0, hi, edge.0, edge.1, hi]);
-            } else {
-                first = edge;
-            }
-            previous = Some(edge);
-            if i == 512 {
-                break;
-            }
-            if (i + 1) * count / 512 == i * count / 512 {
-                continue;
-            }
-            let width = 1.1 + random() * 0.65;
-            let transform = Transform::from_translation(crest - Vec3::Y * 1.4 - outward * random())
-                .with_rotation(Quat::from_rotation_y(random() * TAU))
-                .with_scale(Vec3::new(width, 0.9 + random() * 0.85, width));
-            let tree = &trees[usize::from(random() < 0.32)];
-            for part in tree {
-                commands.spawn((part.clone(), transform));
-            }
-        }
-    }
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_indices(Indices::U32(triangles));
-    mesh.compute_smooth_normals();
-    commands.spawn((
-        Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            perceptual_roughness: 1.,
-            cull_mode: None,
-            ..default()
-        })),
-        NotShadowCaster,
-    ));
-}
-
 fn forest_shadows(
     map: Res<DirectionalLightShadowMap>,
     sun: Single<(&GlobalTransform, &mut Cascades), With<DirectionalLight>>,
@@ -698,7 +629,7 @@ fn forest_shadows(
     let (transform, mut shadows) = sun.into_inner();
     // Cover the forest and rim crowns in light space, independent of camera position.
     let rotation = transform.rotation();
-    let origin = Vec3::Y * 12. + rotation * Vec3::Z * 64.;
+    let origin = Vec3::Y * 12. + rotation * Vec3::new(0., 2., 64.);
     let world_from_cascade = Mat4::from_rotation_translation(rotation, origin);
     let half = 52.;
     let clip_from_cascade = Mat4::orthographic_rh(-half, half, -half, half, 128., 0.);
@@ -728,16 +659,16 @@ fn view(
     let mist = images.add(spray_density());
     for (center, width) in [
         (Vec3::new(-2.52, 0.54, -6.14), 7.4),
-        (Vec3::new(-2.26, 2.91, -8.83), 5.5),
-        (Vec3::new(-0.18, 4.53, -11.46), 5.8),
+        (Vec3::new(-2.26, 3.21, -8.83), 5.5),
+        (Vec3::new(-0.72, 5.59, -11.46), 5.8),
     ] {
         commands.spawn((
             FogVolume {
                 density_texture: Some(mist.clone()),
-                density_factor: 0.32,
+                density_factor: 0.61,
                 light_tint: Color::srgb(0.82, 0.93, 1.),
                 scattering_asymmetry: 0.16,
-                light_intensity: 1.25,
+                light_intensity: 1.54,
                 ..default()
             },
             Transform::from_translation(center).with_scale(Vec3::new(width, 2.38, 3.96)),
@@ -745,17 +676,21 @@ fn view(
     }
     commands.spawn((
         FogVolume {
-            density_factor: 0.003,
-            light_intensity: 0.97,
+            density_texture: Some(mist),
+            density_factor: 0.049,
+            light_tint: Color::srgb(1., 0.91, 0.73),
+            scattering_asymmetry: 0.2,
+            light_intensity: 1.15,
             ..default()
         },
-        Transform::from_xyz(0., 9., -2.).with_scale(Vec3::new(48., 24., 44.)),
+        Transform::from_xyz(0., 7., -8.).with_scale(Vec3::new(15., 19., 12.)),
     ));
-    let sky = Color::srgb(0.57, 0.72, 0.74);
+    let lighting = Background::Forest.lighting();
+    let sky = lighting.fog;
     commands.insert_resource(ClearColor(sky));
     commands.insert_resource(GlobalAmbientLight {
-        color: Color::srgb(0.9, 0.96, 1.),
-        brightness: 710.,
+        color: lighting.ambient,
+        brightness: lighting.fill,
         ..default()
     });
     commands.insert_resource(DirectionalLightShadowMap {
@@ -767,8 +702,8 @@ fn view(
     };
     commands.spawn((
         DirectionalLight {
-            illuminance: 12000.,
-            color: Color::srgb(1., 0.94, 0.84),
+            illuminance: lighting.lux,
+            color: lighting.sun,
             shadow_maps_enabled: true,
             ..default()
         },
@@ -779,7 +714,7 @@ fn view(
             ..default()
         }
         .build(),
-        Transform::default().looking_to(Vec3::new(-0.69, -1., -0.38), Vec3::Y),
+        Transform::default().looking_to(SUN_DIRECTION, Vec3::Y),
     ));
     use bevy::render::view::{ColorGrading, ColorGradingSection};
     let mut camera = commands.spawn((
@@ -787,8 +722,8 @@ fn view(
         Projection::Perspective(perspective),
         ColorGrading {
             midtones: ColorGradingSection {
-                contrast: 1.075,
-                saturation: 1.025,
+                contrast: 1.06,
+                saturation: 1.0,
                 ..default()
             },
             highlights: ColorGradingSection {
@@ -819,6 +754,11 @@ fn view(
             ..default()
         },
     ));
+    camera.insert(bevy::light::Skybox {
+        image: Some(images.add(sky::morning_sky())),
+        brightness: lighting.brightness,
+        ..default()
+    });
     if !balanced {
         camera.insert(bevy::pbr::ScreenSpaceAmbientOcclusion {
             quality_level: bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Medium,
@@ -876,6 +816,7 @@ fn pointer(mut w: ResMut<Walk>, player: Single<Ref<KinematicCharacterController>
 }
 
 fn overlay(
+    background: Res<Background>,
     w: Res<Walk>,
     mut label: Single<&mut Text>,
     _player: Single<&KinematicCharacterController>,
@@ -890,8 +831,13 @@ fn overlay(
             "Spectator   |   Click to play   /   WASD Fly   Space Up   Shift Down   Wheel Speed   F4 Walk   R Reset   Esc Pause"
         }
     };
-    if label.0 != mode {
-        label.0 = mode.into();
+    if background.is_changed()
+        || !label
+            .0
+            .strip_prefix(mode)
+            .is_some_and(|suffix| suffix.starts_with("   |   B "))
+    {
+        label.0 = format!("{mode}   |   B {:?}", *background);
     }
 }
 
@@ -969,7 +915,7 @@ import bevy_pbr::{
     },
 };
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> speed: f32;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> reflected_sky: vec4f;
 
 fn random_cell(p: vec2f) -> f32 {
     let q = fract(vec3f(p.xyx) * vec3f(0.1031, 0.1030, 0.0973));
@@ -985,7 +931,7 @@ fn current_noise(p: vec2f) -> f32 {
 }
 
 fn reflection(origin: vec3f, ray: vec3f) -> vec3f {
-    let sky = mix(vec3f(0.026, 0.06, 0.044), vec3f(0.74, 0.91, 1.08), smoothstep(0.1, 0.95, ray.y));
+    let sky = mix(vec3f(0.026, 0.06, 0.044) * reflected_sky.w, reflected_sky.rgb, smoothstep(0.1, 0.95, ray.y));
     for (var i = 1; i <= 12; i++) {
         let p = position_world_to_ndc(origin + ray * (0.075 * f32(i * i)));
         if (p.z <= 0.0 || any(abs(p.xy) >= vec2f(1.0))) { break; }
@@ -1003,14 +949,14 @@ fn reflection(origin: vec3f, ray: vec3f) -> vec3f {
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     // The river mesh offsets the waterfall UVs by 16 repeats, including the horizontal lip.
     let fall = 1.0 - step(-10.0, in.uv.y);
-    let flow = globals.time * speed;
+    let flow = globals.time * 0.17;
     var layer = in;
     layer.uv = in.uv * vec2f(1.0 + fall * 0.48, 1.0 - fall * 0.42) - vec2f(0.0, flow * (1.0 + 3.0 * fall));
     var water = pbr_input_from_standard_material(layer, front);
     layer.uv = in.uv * vec2f(2.37, 1.83) - vec2f(0.025 * globals.time, flow * (4.0 + fall * 7.0));
     let fine = pbr_input_from_standard_material(layer, front);
     let surface = normalize(water.world_normal);
-    water.N = normalize(mix(surface, mix(water.N, fine.N, 0.32 + fall * 0.29), 0.78));
+    water.N = normalize(mix(surface, mix(water.N, fine.N, 0.32 + fall * 0.29), 0.36 + 0.42 * fall));
     let bed = prepass_depth(in.position, 0u);
     let depth = clamp(depth_ndc_to_view_z(in.position.z) - depth_ndc_to_view_z(bed), 0.0, 3.0);
     let turbulence = length(fine.N - surface);
@@ -1020,26 +966,39 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let eddy = current_noise(drift * vec2f(10.0, 6.0) + 0.41 * fine.N.xz);
     let froth = current_noise(drift * vec2f(41.0, 28.0) + vec2f(eddy * 2.0, -flow));
     let breakup = smoothstep(0.22, 0.84, 0.48 * eddy + 0.35 * froth + 0.17 * bubbles);
-    let wake = smoothstep(0.082, 0.58, in.color.r) * (0.13 + 0.83 * breakup);
+    let wake = smoothstep(0.145, 0.57, in.color.r) * (0.26 + 0.92 * breakup);
     let wet_edge = smoothstep(0.0, 0.027, depth);
     let streak = 0.5 + 0.5 * sin(62.0 * in.uv.x + 3.0 * sin(19.0 * in.uv.x + layer.uv.y) + 3.0 * fine.N.x);
     let jet = smoothstep(0.15, 0.85, 0.45 * streak + 0.55 * bubbles + 0.2 * in.color.r);
-    let foam = saturate(mix((shore * 0.29 * breakup + wake) * wet_edge, 0.13 + 0.19 * bubbles + 0.25 * jet + 0.18 * wake + 0.24 * breakup, fall));
-    let tint = mix(vec3f(0.53, 0.85, 0.78), vec3f(0.002, 0.039, 0.041), 1.0 - exp(-5.1 * depth));
-    let body = mix(tint, in.color.rgb, fall * 0.8);
-    water.material.base_color = vec4f(mix(body, vec3f(0.54, 0.74, 0.79), foam), 1.0);
-    water.material.specular_transmission = (1.0 - foam) * mix(0.96, 0.32, smoothstep(0.0, 1.42, depth)) * (1.0 - fall * 0.59);
-    water.material.thickness = min(0.32, depth * 0.46);
-    water.material.perceptual_roughness = 0.0;
+    let foam = saturate(mix((shore * 0.29 * breakup + wake) * wet_edge, 0.045 + 0.12 * bubbles + 0.16 * jet + 0.37 * wake + 0.15 * breakup, fall));
+    let vertical = depth * max(0.14, abs(water.V.y));
+    let absorption = 1.0 - exp(-1.95 * vertical);
+    let tint = mix(in.color.rgb, vec3f(0.006, 0.119, 0.124), absorption);
+    let body = mix(tint, in.color.rgb, fall);
+    water.material.base_color = vec4f(mix(body, vec3f(0.62, 0.71, 0.69), foam), 1.0);
+    water.material.specular_transmission = (1.0 - foam) * mix(0.99 - 0.39 * absorption, 0.29, fall);
+    water.material.thickness = min(0.38, depth * 0.52);
+    water.material.perceptual_roughness = 0.058 + 0.15 * fall + 0.31 * foam;
     let lit = apply_pbr_lighting(water);
     let fresnel = 0.021 + 0.979 * pow(1.0 - saturate(dot(water.N, water.V)), 5.0);
     let reflected = reflection(in.world_position.xyz, reflect(-water.V, water.N));
     let scatter = foam * vec3f(0.085, 0.13, 0.145) * (0.35 + 0.65 * fall);
-    let river = lit.rgb * mix(0.77, 1.0, smoothstep(0.0, 0.068, depth)) + scatter + vec3f(0.0, 0.012, 0.016) * (1.0 - exp(-depth));
-    let veil = lit.rgb * vec3f(0.46, 0.57, 0.65) + scatter + vec3f(0.20, 0.26, 0.29) * jet;
-    let color = mix(mix(river, veil, fall), reflected, min(1.0, fresnel * 1.21) * (1.0 - foam) * (1.0 - fall));
+    let uv = ndc_to_uv(position_world_to_ndc(in.world_position.xyz).xy);
+    let offset = water.N.xz * min(0.018, vertical * 0.052);
+    let stones = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv + offset, 0.0).rgb;
+    let clear = (1.0 - smoothstep(0.05, 0.94, vertical)) * (1.0 - foam);
+    let filtered = mix(lit.rgb, stones, 0.64 * clear);
+    let attenuation = mix(vec3f(1.0), vec3f(0.27, 0.89, 0.83), absorption);
+    let river = filtered * attenuation + scatter + vec3f(0.002, 0.073, 0.075) * absorption;
+    let aeration = saturate(0.52 * foam + 0.35 * jet * breakup + 0.21 * in.color.r);
+    let sparkle = smoothstep(0.55, 0.92, froth * 0.67 + bubbles * 0.33);
+    let veil = lit.rgb * 0.54 + scatter + vec3f(0.48, 0.59, 0.63) * aeration * (1.0 + 0.74 * sparkle);
+    let glint = fresnel + (1.0 - fresnel) * absorption * 0.085;
+    let color = mix(mix(river, veil, fall), reflected, glint * (1.0 - foam) * (1.0 - fall));
+    let threads = current_noise(vec2f(78.0, 4.7) * drift + vec2f(1.86 * eddy, froth) + 0.43 * fine.N.xz);
+    let strands = smoothstep(0.21, 0.79, jet * 0.28 + breakup * 0.29 + threads * 0.43);
     var out: FragmentOutput;
-    out.color = main_pass_post_lighting_processing(water, vec4f(color, mix(1.0, saturate(in.color.a * (0.8 + 0.23 * jet + 0.21 * breakup)), fall)));
+    out.color = main_pass_post_lighting_processing(water, vec4f(color, mix(1.0, saturate(in.color.a * (0.16 + 1.06 * strands)), fall)));
     return out;
 }
 ";
@@ -1067,7 +1026,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let tint = in.color.g - 0.94 * in.color.r - 0.47 * in.color.b;
     let growth = smoothstep(0.01, 0.24, tint + 0.055 * in.world_normal.y + 0.47 * (grain.g - 0.19) + 0.24 * (moss.g - 0.19));
     let base = surface.material.base_color.rgb;
-    let pigment = vec3f(0.225, 0.47, 0.102) * moss * (0.46 + 1.7 * grain.g);
+    let pigment = vec3f(0.30, 0.47, 0.15) * moss * (0.46 + 1.7 * grain.g);
     surface.material.base_color = vec4f(mix(base, pigment, growth * 0.86), 1.0);
     surface.material.perceptual_roughness = mix(surface.material.perceptual_roughness, roughness, growth);
     let basis = calculate_tbn_mikktspace(surface.world_normal, in.world_tangent);

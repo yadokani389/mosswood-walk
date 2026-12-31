@@ -444,6 +444,18 @@ fn forest_view() {
         );
     app.update();
     let world = app.world_mut();
+    let sky = world.query::<&bevy::light::Skybox>().single(world).unwrap();
+    let cube = world
+        .resource::<Assets<Image>>()
+        .get(sky.image.as_ref().unwrap())
+        .unwrap();
+    let size = cube.texture_descriptor.size;
+    assert_eq!(size.depth_or_array_layers, 6);
+    assert_eq!(size.width, size.height);
+    assert_eq!(
+        cube.data.as_ref().unwrap().len(),
+        (24 * size.width * size.height) as usize
+    );
     let Projection::Perspective(p) = world
         .query_filtered::<&Projection, With<Camera3d>>()
         .single(world)
@@ -497,4 +509,87 @@ fn forest_view() {
             }
         }
     }
+}
+
+#[test]
+fn background_cycle() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Shader>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<River>>()
+        .init_resource::<Assets<sky::Cloud>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Background>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_systems(Startup, view)
+        .add_systems(
+            Update,
+            (
+                sky::cycle,
+                sky::apply.run_if(resource_changed::<Background>),
+                sky::tag,
+                sky::local_clouds.run_if(resource_changed::<Background>),
+            )
+                .chain(),
+        );
+    let exterior = app
+        .world_mut()
+        .spawn((Name::new("Woodland rock"), Visibility::Inherited))
+        .id();
+    let island = app
+        .world_mut()
+        .spawn((Name::new("Kokedama Woodland"), Visibility::Inherited))
+        .id();
+    app.update();
+    let mut handles = Vec::new();
+    for mode in [
+        Background::Forest,
+        Background::Space,
+        Background::Clouds,
+        Background::Forest,
+    ] {
+        if !handles.is_empty() {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(KeyCode::KeyB);
+            app.update();
+        }
+        let world = app.world_mut();
+        assert_eq!(*world.resource::<Background>(), mode);
+        assert_eq!(
+            world.get::<Visibility>(exterior),
+            Some(&if mode == Background::Forest {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            })
+        );
+        assert!(world.get::<sky::Woodland>(island).is_none());
+        let clouds = world
+            .query_filtered::<&MeshMaterial3d<sky::Cloud>, With<sky::CloudBank>>()
+            .iter(world)
+            .count();
+        assert_eq!(clouds, if mode == Background::Clouds { 8 } else { 0 });
+        let sky = world.query::<&bevy::light::Skybox>().single(world).unwrap();
+        let handle = sky.image.clone().unwrap();
+        let cube = world.resource::<Assets<Image>>().get(&handle).unwrap();
+        let pixels = cube.data.as_ref().unwrap();
+        let extent = cube.texture_descriptor.size;
+        assert_eq!(extent.depth_or_array_layers, 6);
+        assert_eq!(extent.width, extent.height);
+        assert_eq!(pixels.len(), (extent.width * extent.height * 24) as usize);
+        assert!(pixels.chunks_exact(4).any(|pixel| pixel != &pixels[..4]));
+        // The original forest sky intentionally has a uniform downward face.
+        if mode != Background::Forest {
+            for (index, face) in pixels.chunks_exact(pixels.len() / 6).enumerate() {
+                assert!(
+                    face.chunks_exact(4).any(|pixel| pixel != &face[..4]),
+                    "{mode:?} face {index} is uniform"
+                );
+            }
+        }
+        handles.push(handle);
+    }
+    assert_eq!(handles[0], handles[3]);
+    assert_ne!(handles[1], handles[2]);
 }
