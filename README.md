@@ -29,3 +29,7 @@ nix run .#prepare-assets
 nix develop
 cargo run --release
 ```
+
+## License
+
+Code: [MIT](LICENSE). The [Mosswood models](https://github.com/yadokani389/mosswood-assets/blob/main/LICENSE-ASSETS) are CC BY 4.0; third-party Poly Haven assets remain CC0.
