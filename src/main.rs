@@ -86,8 +86,9 @@ fn main() {
         .add_plugins(MaterialPlugin::<River>::default())
         .add_plugins(MaterialPlugin::<sky::Cloud>::default())
         .add_plugins(MaterialPlugin::<MossySurface>::default())
+        .add_plugins(MaterialPlugin::<PigmentedSurface>::default())
         .init_resource::<Background>()
-        .add_systems(Update, (shade_river, shade_moss))
+        .add_systems(Update, (shade_river, shade_moss, shade_palette))
         .add_systems(
             Update,
             (
@@ -632,7 +633,7 @@ fn forest_shadows(
     let origin = Vec3::Y * 12. + rotation * Vec3::new(0., 2., 64.);
     let world_from_cascade = Mat4::from_rotation_translation(rotation, origin);
     let half = 52.;
-    let clip_from_cascade = Mat4::orthographic_rh(-half, half, -half, half, 128., 0.);
+    let clip_from_cascade = bevy::math::proj::orthographic(-half, half, -half, half, 128., 0.);
     let cascade = Cascade {
         world_from_cascade,
         clip_from_cascade,
@@ -654,6 +655,12 @@ fn view(
         .unwrap();
     shaders
         .insert(MOSS_SHADER.id(), Shader::from_wesl(MOSS, "moss.wesl"))
+        .unwrap();
+    shaders
+        .insert(
+            PALETTE_SHADER.id(),
+            Shader::from_wesl(PALETTE, "palette.wesl"),
+        )
         .unwrap();
     let balanced = std::env::var("MOSS_QUALITY").as_deref() == Ok("balanced");
     let mist = images.add(spray_density());
@@ -716,22 +723,33 @@ fn view(
         .build(),
         Transform::default().looking_to(SUN_DIRECTION, Vec3::Y),
     ));
-    use bevy::render::view::{ColorGrading, ColorGradingSection};
+    use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection, Tonemapping};
     let mut camera = commands.spawn((
         Camera3d::default(),
         Projection::Perspective(perspective),
+        Tonemapping::AcesFitted,
         ColorGrading {
-            midtones: ColorGradingSection {
-                contrast: 1.06,
+            global: ColorGradingGlobal {
+                exposure: 0.49,
+                post_saturation: 1.08,
+                ..default()
+            },
+            shadows: ColorGradingSection {
                 saturation: 1.0,
+                contrast: 1.0,
+                gain: 1.08,
+                ..default()
+            },
+            midtones: ColorGradingSection {
+                contrast: 1.0,
+                saturation: 1.02,
                 ..default()
             },
             highlights: ColorGradingSection {
-                saturation: 0.94,
-                gain: 0.94,
+                saturation: 1.02,
+                gain: 0.95,
                 ..default()
             },
-            ..default()
         },
         IsDefaultUiCamera,
         bevy::camera::ShadowLodOrigin,
@@ -973,7 +991,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let foam = saturate(mix((shore * 0.29 * breakup + wake) * wet_edge, 0.045 + 0.12 * bubbles + 0.16 * jet + 0.37 * wake + 0.15 * breakup, fall));
     let vertical = depth * max(0.14, abs(water.V.y));
     let absorption = 1.0 - exp(-1.95 * vertical);
-    let tint = mix(in.color.rgb, vec3f(0.006, 0.119, 0.124), absorption);
+    let tint = mix(in.color.rgb, vec3f(0.002, 0.168, 0.117), absorption);
     let body = mix(tint, in.color.rgb, fall);
     water.material.base_color = vec4f(mix(body, vec3f(0.62, 0.71, 0.69), foam), 1.0);
     water.material.specular_transmission = (1.0 - foam) * mix(0.99 - 0.39 * absorption, 0.29, fall);
@@ -988,8 +1006,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let stones = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv + offset, 0.0).rgb;
     let clear = (1.0 - smoothstep(0.05, 0.94, vertical)) * (1.0 - foam);
     let filtered = mix(lit.rgb, stones, 0.64 * clear);
-    let attenuation = mix(vec3f(1.0), vec3f(0.27, 0.89, 0.83), absorption);
-    let river = filtered * attenuation + scatter + vec3f(0.002, 0.073, 0.075) * absorption;
+    let attenuation = mix(vec3f(1.0), vec3f(0.10, 0.96, 0.76), absorption);
+    let river = filtered * attenuation + scatter + vec3f(0.001, 0.113, 0.094) * absorption;
     let aeration = saturate(0.52 * foam + 0.35 * jet * breakup + 0.21 * in.color.r);
     let sparkle = smoothstep(0.55, 0.92, froth * 0.67 + bubbles * 0.33);
     let veil = lit.rgb * 0.54 + scatter + vec3f(0.48, 0.59, 0.63) * aeration * (1.0 + 0.74 * sparkle);
@@ -999,6 +1017,97 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let strands = smoothstep(0.21, 0.79, jet * 0.28 + breakup * 0.29 + threads * 0.43);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(water, vec4f(color, mix(1.0, saturate(in.color.a * (0.16 + 1.06 * strands)), fall)));
+    return out;
+}
+";
+
+#[derive(Asset, AsBindGroup, Reflect, Clone)]
+struct Palette {
+    #[uniform(100)]
+    pigment: Vec4,
+}
+
+const PALETTE_SHADER: Handle<Shader> =
+    bevy::asset::uuid_handle!("52f24b73-589b-4c43-a21c-1f91dbfb759d");
+impl MaterialExtension for Palette {
+    fn fragment_shader() -> ShaderRef {
+        PALETTE_SHADER.into()
+    }
+}
+
+type PigmentedSurface = ExtendedMaterial<StandardMaterial, Palette>;
+
+fn shade_palette(
+    mut commands: Commands,
+    parts: Query<
+        (
+            Entity,
+            &bevy::gltf::GltfMaterialName,
+            &MeshMaterial3d<StandardMaterial>,
+        ),
+        Added<GltfMeshName>,
+    >,
+    mut cache: Local<HashMap<AssetId<StandardMaterial>, Handle<PigmentedSurface>>>,
+    materials: Res<Assets<StandardMaterial>>,
+    mut tinted: ResMut<Assets<PigmentedSurface>>,
+) {
+    for (entity, name, handle) in &parts {
+        let (pigment, transmission) = match name.0.as_str() {
+            "Leaves" => (Vec4::new(1.17, 1.04, 0.90, 0.13), 0.24),
+            "Needles" => (Vec4::new(1.12, 1.09, 0.94, 0.10), 0.16),
+            "fern_02" | "pine_sapling_small_twig" => (Vec4::new(1.19, 1.01, 0.88, 0.15), 0.26),
+            "Moss" | "moss_01" => (Vec4::new(1.43, 0.87, 0.83, 0.7), 0.),
+            "Loam" | "rock_moss_set_02" => (Vec4::new(1.30, 0.94, 0.90, 0.20), 0.),
+            _ => continue,
+        };
+        let material = cache.entry(handle.id()).or_insert_with(|| {
+            let mut base = materials.get(&handle.0).unwrap().clone();
+            base.diffuse_transmission = transmission;
+            tinted.add(PigmentedSurface {
+                base,
+                extension: Palette { pigment },
+            })
+        });
+        commands
+            .entity(entity)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert(MeshMaterial3d(material.clone()));
+    }
+}
+
+const PALETTE: &str = r"
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> pigment: vec4f;
+
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    var pbr = pbr_input_from_standard_material(in, front);
+    pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
+    let rgb = pbr.material.base_color.rgb;
+    let green = smoothstep(-0.015, 0.08, rgb.g - rgb.r * 0.83) * smoothstep(0.0, 0.09, rgb.g - rgb.b);
+    let rust = smoothstep(1.12, 1.65, rgb.r / max(rgb.g, 0.001));
+    // Change pigment chroma in a perceptual domain; do not clip channels to
+    // zero as a linear saturation extrapolation would do on already vivid leaves.
+    let display = pow(max(rgb, vec3f(0.00001)), vec3f(1.0 / 2.2));
+    let peak = max(display.r, max(display.g, display.b));
+    let low = min(display.r, min(display.g, display.b));
+    let sat = (peak - low) / max(peak, 0.0001);
+    let cap = mix(0.76, 0.86, step(0.5, pigment.w));
+    let desired = min(cap, sat * mix(pigment.x, 0.96, rust));
+    let chroma = clamp(vec3f(peak) + (display - vec3f(peak)) * (desired / max(sat, 0.0001)), vec3f(0.0), vec3f(1.0));
+    let moss = step(0.5, pigment.w);
+    let olive = vec3f(peak * 0.73, peak, peak * 0.38);
+    let painted = mix(chroma, olive, moss * 0.35);
+    let chlorophyll = mix(painted, vec3f(max(painted.r, painted.g * 0.52), painted.g, painted.b), green * 0.52);
+    let leaf = chlorophyll * mix(vec3f(1.0), vec3f(1.13, 0.99, pigment.z), green * min(0.6, pigment.w * 2.5));
+    let autumn = leaf * mix(vec3f(1.0), vec3f(1.0, 0.79, 0.92), rust * (1.0 - moss) * 0.84);
+    pbr.material.base_color = vec4f(pow(max(autumn, vec3f(0.0)), vec3f(2.2)) * pigment.y, pbr.material.base_color.a);
+    var out: FragmentOutput;
+    out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
     return out;
 }
 ";
@@ -1026,8 +1135,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let tint = in.color.g - 0.94 * in.color.r - 0.47 * in.color.b;
     let growth = smoothstep(0.01, 0.24, tint + 0.055 * in.world_normal.y + 0.47 * (grain.g - 0.19) + 0.24 * (moss.g - 0.19));
     let base = surface.material.base_color.rgb;
-    let pigment = vec3f(0.30, 0.47, 0.15) * moss * (0.46 + 1.7 * grain.g);
-    surface.material.base_color = vec4f(mix(base, pigment, growth * 0.86), 1.0);
+    let pigment = vec3f(0.25, 0.47, 0.082) * moss * (0.48 + 1.8 * grain.g);
+    let ground = mix(base, pigment, growth * 0.86);
+    let display = pow(max(ground, vec3f(0.00001)), vec3f(1.0 / 2.2));
+    let peak = max(display.r, max(display.g, display.b));
+    let low = min(display.r, min(display.g, display.b));
+    let sat = (peak - low) / max(peak, 0.0001);
+    let desired_sat = min(0.79, sat * (1.0 + 0.42 * growth));
+    let chroma = vec3f(peak) + (display - vec3f(peak)) * desired_sat / max(sat, 0.0001);
+    surface.material.base_color = vec4f(pow(max(chroma, vec3f(0.0)), vec3f(2.2)), 1.0);
     surface.material.perceptual_roughness = mix(surface.material.perceptual_roughness, roughness, growth);
     let basis = calculate_tbn_mikktspace(surface.world_normal, in.world_tangent);
     surface.N = normalize(surface.N + basis * vec3f(normal.xy, 0.0) * (growth * 0.65));

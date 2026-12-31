@@ -76,7 +76,7 @@ impl Background {
             Self::Forest => Lighting {
                 fog: Color::srgb(0.73, 0.86, 0.94),
                 ambient: Color::srgb(0.9, 0.96, 1.),
-                fill: 1080.,
+                fill: 1180.,
                 sun: Color::srgb(1., 0.90, 0.71),
                 lux: 20900.,
                 brightness: 1780.,
@@ -84,7 +84,7 @@ impl Background {
             Self::Space => Lighting {
                 fog: Color::srgb(0.14, 0.12, 0.32),
                 ambient: Color::srgb(0.68, 0.72, 1.),
-                fill: 1150.,
+                fill: 1280.,
                 sun: Color::srgb(0.82, 0.87, 1.),
                 lux: 13200.,
                 brightness: 1140.,
@@ -92,7 +92,7 @@ impl Background {
             Self::Clouds => Lighting {
                 fog: Color::srgb(0.91, 0.93, 1.),
                 ambient: Color::srgb(0.91, 0.95, 1.),
-                fill: 1380.,
+                fill: 1450.,
                 sun: Color::srgb(1., 0.93, 0.81),
                 lux: 22100.,
                 brightness: 1530.,
