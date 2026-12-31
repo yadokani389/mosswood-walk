@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mosswood Walk</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { height:100% }
+  body { margin:0; background:#12251e; color:#ecf5de; font:16px/1.7 system-ui }
+  main, canvas { width:100%; height:100%; position:fixed; inset:0; outline:none }
+  aside { position:fixed; inset:0; display:grid; place-content:center; padding:2rem; background:#12251e; text-align:center; pointer-events:none }
+  .ready aside { display:none }
+  .ready aside.error { display:block; inset:1rem auto auto 1rem; padding:.6rem 1rem }
+</style>
+<main><canvas id="forest" tabindex="0" aria-label="Mosswood Walk"></canvas></main>
+<aside role="status"><p id="status">Loading…</p></aside>
+<script type="module">
+const canvas = document.querySelector("canvas");
+const panel = document.querySelector("aside");
+const status = document.querySelector("p");
+function fail(message) {
+  panel.classList.add("error");
+  status.textContent = message;
+}
+const lockError = () => fail("もう一度クリックしてください。");
+document.addEventListener("pointerlockerror", lockError);
+document.addEventListener("pointerlockchange", () => {
+  if (document.pointerLockElement) panel.classList.remove("error");
+});
+canvas.addEventListener("click", async () => {
+  if (!document.documentElement.classList.contains("ready") || document.pointerLockElement) return;
+  canvas.focus();
+  try { await canvas.requestPointerLock(); } catch { lockError(); }
+});
+window.addEventListener("blur", () => document.exitPointerLock?.());
+window.addEventListener("keydown", e => {
+  if (e.key === "Escape") document.exitPointerLock?.();
+});
+function crash(error) {
+  if (String(error).includes("Using exceptions for control flow")) return;
+  console.error(error);
+  fail("読み込みに失敗しました。再読み込みしてください。");
+}
+window.addEventListener("error", e => crash(e.error));
+window.addEventListener("unhandledrejection", e => crash(e.reason));
+try {
+  if (!isSecureContext) {
+    fail("HTTPS または localhost で開いてください。");
+  } else if (!await navigator.gpu?.requestAdapter()) {
+    fail("対応ブラウザで WebGPU を有効にしてください。");
+  } else {
+    const {default: init} = await import("./forest.js");
+    const response = await fetch("./forest-wasm.bin");
+    if (!response.ok) throw new Error(response.statusText);
+    const body = response.body.pipeThrough(new DecompressionStream("gzip"));
+    await init({ module_or_path: new Response(body, { headers: { "Content-Type": "application/wasm" } }) });
+  }
+} catch (error) { crash(error); }
+</script>
+</html>

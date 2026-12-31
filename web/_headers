@@ -1,0 +1,6 @@
+/assets/forest.gltf
+  Content-Type: model/gltf+json
+/assets/*.bin
+  Content-Type: application/octet-stream
+/forest-wasm.bin
+  Content-Type: application/octet-stream

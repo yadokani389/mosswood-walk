@@ -1,0 +1,7 @@
+{
+  "name": "mosswood-walk",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "devDependencies": { "cf": "1.4.0" }
+}

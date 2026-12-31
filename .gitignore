@@ -1,0 +1,13 @@
+/target/
+/.direnv/
+/result
+/result-*
+/.pre-commit-config.yaml
+/run/
+
+/dist/
+/node_modules/
+/.cloudflare/
+
+/assets/forest.glb
+/assets/sources.json
